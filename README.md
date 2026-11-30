@@ -7,7 +7,7 @@
 - 每次自動搜尋後，持續的滾動頁面
 
 <p align="center">
-  <img src=".github/images/readme-screenshot.png">
+  <img src="https://raw.githubusercontent.com/ss-vip/bing-auto-search/refs/heads/main/.github/workflows/images/readme-screenshot.png">
 </p>
 
 ### 載入外部搜尋詞彙檔案請用 JSON 檔案，格式請參考 example.json
