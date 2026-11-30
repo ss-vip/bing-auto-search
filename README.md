@@ -6,6 +6,10 @@
 - 每次自動取得隨機搜尋關鍵字
 - 每次自動搜尋後，持續的滾動頁面
 
+<p align="center">
+  <img src=".github/images/readme-screenshot.png">
+</p>
+
 ### 載入外部搜尋詞彙檔案請用 JSON 檔案，格式請參考 example.json
 1. keywords: 搜尋關鍵字
 2. keywordFix: 在關鍵字前面加入辭彙

@@ -1,9 +1,13 @@
 // ==UserScript==
 // @name         Bing Auto Search
-// @version      2026092101
+// @version      2026113001
 // @description  無人值守 Bing 自動隨機搜尋
 // @author       Hank
-// @match        https://*.bing.com/*
+// @match        https://*.bing.com/
+// @match        https://*.bing.com/?FORM=*
+// @match        https://*.bing.com/?toWww=*
+// @match        https://*.bing.com/?scope=*
+// @match        https://*.bing.com/search?*
 // @icon         https://www.google.com/s2/favicons?sz=64&domain=bing.com
 // @grant        GM_setValue
 // @grant        GM_getValue
@@ -25,7 +29,6 @@
     max_interval: 120,
     timezone: 'Asia/Taipei',
     keywordsUrl: 'https://raw.githubusercontent.com/ss-vip/bing-auto-search/refs/heads/main/example.json',
-    bingNewsUrl: 'https://www.bing.com/news/search?q=%e7%86%b1%e9%96%80%e5%a0%b1%e5%b0%8e&nvaug=%5bNewsVertical+Category%3d%22rt_MaxClass%22%5d',
     fixWeight: {
       none: 60,
       prefix: 20,
@@ -61,30 +64,29 @@
     const hasInvalidWeight = (cfg) => Object.values(cfg).some(v => v < 0);
     if (totalWeight(CONFIG.fixWeight) !== 100 || hasInvalidWeight(CONFIG.fixWeight)) {
       const w = CONFIG.fixWeight;
-      const none = Math.max(0, Math.min(100, w.none || 20));
-      const prefix = Math.max(0, Math.min(100, w.prefix || 40));
+      const none = Math.max(0, Math.min(100, w.none ?? 20));
+      const prefix = Math.max(0, Math.min(100, w.prefix ?? 40));
       const suffix = 100 - none - prefix;
       CONFIG.fixWeight = { none, prefix, suffix: Math.max(0, suffix) };
     }
     if (totalWeight(CONFIG.enFixWeight) !== 100 || hasInvalidWeight(CONFIG.enFixWeight)) {
       const w = CONFIG.enFixWeight;
-      const none = Math.max(0, Math.min(100, w.none || 25));
-      const prefix = Math.max(0, Math.min(100, w.prefix || 25));
-      const suffix = Math.max(0, Math.min(100, w.suffix || 25));
+      const none = Math.max(0, Math.min(100, w.none ?? 25));
+      const prefix = Math.max(0, Math.min(100, w.prefix ?? 25));
+      const suffix = Math.max(0, Math.min(100, w.suffix ?? 25));
       const both = 100 - none - prefix - suffix;
       CONFIG.enFixWeight = { none, prefix, suffix, both: Math.max(0, both) };
     }
     const srcWeight = CONFIG.sourceWeight;
     const srcTotal = (srcWeight.chinese || 0) + (srcWeight.english || 0);
     if (srcTotal !== 100) {
-      const chinese = Math.max(0, Math.min(100, srcWeight.chinese || 50));
+      const chinese = Math.max(0, Math.min(100, srcWeight.chinese ?? 50));
       CONFIG.sourceWeight = { chinese, english: 100 - chinese };
     }
   })();
   let keywordsPool = CONFIG.defaultKeywordsPool;
   let keywordFixPool = CONFIG.defaultKeywordFixPool;
   let enWordFixPool = CONFIG.defaultEnWordFixPool;
-  let bingNewsKeywords = [];
   let usedPrefixSuffixCombos = new Set();
   let usedKeywordsToday = new Set();
   let usedFullKeywords = new Set();
@@ -97,8 +99,25 @@
   function mergeAndDeduplicateFixes(externalFixes, defaultFixes) {
     return [...new Set([...defaultFixes, ...externalFixes])].filter(f => f && f.trim().length > 0);
   }
+  // 組合去重以 sessionStorage 持久化，避免每次導航就失效
+  const COMBO_KEY = 'bing_combo_used';
+  const MAX_COMBO_TRACKING = 300;
   function resetComboTracking() {
     usedPrefixSuffixCombos.clear();
+    try { sessionStorage.removeItem(COMBO_KEY); } catch (e) { }
+  }
+  function loadComboTracking() {
+    try {
+      const raw = sessionStorage.getItem(COMBO_KEY);
+      if (raw) JSON.parse(raw).forEach(k => usedPrefixSuffixCombos.add(k));
+    } catch (e) { }
+  }
+  function saveComboTracking() {
+    try {
+      let arr = [...usedPrefixSuffixCombos];
+      if (arr.length > MAX_COMBO_TRACKING) arr = arr.slice(-MAX_COMBO_TRACKING);
+      sessionStorage.setItem(COMBO_KEY, JSON.stringify(arr));
+    } catch (e) { }
   }
   function getComboKey(prefix, suffix, baseKeyword) {
     return `${prefix || 'none'}_${suffix || 'none'}_${baseKeyword}`;
@@ -108,6 +127,7 @@
   }
   function markComboUsed(prefix, suffix, baseKeyword) {
     usedPrefixSuffixCombos.add(getComboKey(prefix, suffix, baseKeyword));
+    saveComboTracking();
   }
   function getUniqueKeywordFromPool() {
     const available = keywordsPool.filter(k => !usedKeywordsToday.has(k));
@@ -159,7 +179,6 @@
   const TASK_STATUS_KEY = 'bing_task_status';
   const SEARCH_HISTORY_KEY = 'bing_search_history';
   const MAX_HISTORY_RECORDS = 1;
-  const MAX_KEYWORD_HISTORY = 50;
   const WAKEUP_TRIGGER_KEY = 'bing_auto_wakeup';
   const STATUS_PAUSED = 'paused';
   const STATUS_RUNNING = 'running';
@@ -190,17 +209,20 @@
       historyContainer.innerHTML = '<div style="color: #999; font-size: 12px; text-align: center; padding: 8px;">尚無搜尋記錄</div>';
       return;
     }
-    historyContainer.innerHTML = history.map(record => `
-<div style="padding: 6px 0; border-bottom: 1px solid #f0f0f0; font-size: 12px;">
-<div style="color: #333; word-break: break-all;">${escapeHtml(record.keyword)}</div>
-<div style="color: #888; font-size: 11px; margin-top: 2px;">${escapeHtml(record.time)}</div>
-</div>
-`).join('');
-  }
-  function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
+    // 以 DOM 節點建立，避免 innerHTML 注入風險
+    historyContainer.textContent = '';
+    history.forEach(record => {
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'padding: 6px 0; border-bottom: 1px solid #f0f0f0; font-size: 12px;';
+      const kw = document.createElement('div');
+      kw.style.cssText = 'color: #333; word-break: break-all;';
+      kw.textContent = record.keyword;
+      const time = document.createElement('div');
+      time.style.cssText = 'color: #888; font-size: 11px; margin-top: 2px;';
+      time.textContent = record.time;
+      wrap.append(kw, time);
+      historyContainer.appendChild(wrap);
+    });
   }
   let taskStatus = STATUS_PAUSED;
   let lastTaskStatus = taskStatus;
@@ -286,49 +308,10 @@
     console.log('[BAS] 使用預設詞彙');
     return false;
   }
-  async function loadPanelKeywords() {
-    if (!CONFIG.bingNewsUrl) return;
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000);
-      const response = await fetch(CONFIG.bingNewsUrl, {
-        signal: controller.signal
-      });
-      clearTimeout(timeoutId);
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      const htmlText = await response.text();
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(htmlText, 'text/html');
-      const titles = [];
-      let items = doc.querySelectorAll('.na_t.news_title');
-      items.forEach(item => {
-        const title = item.getAttribute('title')?.trim();
-        if (title && title.length > 0) {
-          titles.push(title);
-        }
-      });
-      if (titles.length === 0) {
-        const bAlgoItems = doc.querySelectorAll('.b_algo a, .b_ans a');
-        bAlgoItems.forEach(item => {
-          const text = item.textContent?.trim();
-          if (text && text.length > 4 && text.length < 80 &&
-          !text.includes('·') &&
-          !text.match(/[A-Z][a-z]+\s+[A-Z][a-z]+/)) {
-            titles.push(text);
-          }
-        });
-      }
-      const uniqueTitles = [...new Set(titles)].slice(0, 30);
-      if (uniqueTitles.length > 0) {
-        bingNewsKeywords = uniqueTitles;
-      }
-    } catch (e) {
-      console.log('[BAS] Bing News 關鍵字載入失敗');
-    }
-  }
   async function init() {
     resetComboTracking();
-    await Promise.all([loadExternalKeywords(),loadPanelKeywords()]);
+    loadComboTracking();
+    await loadExternalKeywords();
     const savedStatus = getTabTaskStatus();
     if (savedStatus && savedStatus !== STATUS_PAUSED) {
       setTabTaskStatus(savedStatus);
@@ -350,11 +333,17 @@
     }
     startKeepAlive();
     setupCrossDayListener();
-    const startScroll = () => setTimeout(() => {
-      if (isTaskRunning() && window.location.pathname.includes('/search')) doAutoScroll();
+    if (document.readyState === 'complete') schedulePostNavigationWork();
+    else window.addEventListener('load', schedulePostNavigationWork, { once: true });
+  }
+  // 導航完成後的共用後續動作（捲動 + 重啟計時），init 與 URL 變更共用
+  function schedulePostNavigationWork() {
+    setTimeout(() => {
+      if (isTaskRunning() && window.location.pathname.includes('/search')) {
+        doAutoScroll();
+        startSearchLoop();
+      }
     }, 3000);
-    if (document.readyState === 'complete') startScroll();
-    else window.addEventListener('load', startScroll, { once: true });
   }
   function startKeepAlive() {
     document.addEventListener('visibilitychange', handleVisibilityChange);
@@ -605,10 +594,59 @@
     timerStart = 0;
     timerInterval = 0;
     lastSecondUpdate = 0;
+    stopWorkerTimer();
     if (timerHandle) {
       clearTimeout(timerHandle);
       timerHandle = null;
     }
+  }
+  // --- 背景保活 ---
+  // Chrome 會把隱藏分頁的 setTimeout 先降到 1s，5 分鐘後重度節流成 1 次/分鐘，
+  // 主執行緒每秒輪詢在背景不可靠。真正的一次性觸發改由 Web Worker 計時
+  // （worker timer 不受主執行緒重度節流影響），主執行緒 timerLoop 只負責倒數 UI；
+  // worker 建立失敗（例如 CSP 攔截）時退回原本的主執行緒觸發行為。
+  let workerHandle = null;
+  let workerAvailable = false;
+  const WORKER_CODE = "let t=null;onmessage=e=>{const d=e.data||{};if(d.cmd==='start'){clearTimeout(t);t=setTimeout(()=>postMessage('fire'),d.delay)}else if(d.cmd==='stop'){clearTimeout(t)}};";
+  function stopWorkerTimer() {
+    if (workerHandle) {
+      try { workerHandle.postMessage({ cmd: 'stop' }); } catch (e) { }
+      try { workerHandle.terminate(); } catch (e) { }
+      workerHandle = null;
+    }
+  }
+  function startWorkerTimer(delayMs, onFire) {
+    if (!workerAvailable || !workerHandle) return false;
+    try {
+      workerHandle.onmessage = (e) => {
+        if (e.data === 'fire') { workerHandle = null; onFire(); }
+      };
+      workerHandle.postMessage({ cmd: 'start', delay: Math.max(0, Math.round(delayMs)) });
+      return true;
+    } catch (e) {
+      workerHandle = null;
+      return false;
+    }
+  }
+  function initWorker() {
+    try {
+      const blob = new Blob([WORKER_CODE], { type: 'text/javascript' });
+      workerHandle = new Worker(URL.createObjectURL(blob));
+      workerAvailable = true;
+    } catch (e) {
+      workerAvailable = false;
+      workerHandle = null;
+    }
+  }
+  initWorker();
+  function onTimerFire() {
+    if (!isTaskRunning()) { stopTimer(); return; }
+    stopTimer();
+    updateCountdownUI("正在跳轉...");
+    lastSecondUpdate = 0;
+    nextExecuteTime = 0;
+    saveScheduleTime(0);
+    performSearch();
   }
   let lastSecondUpdate = 0;
   function timerLoop() {
@@ -628,13 +666,16 @@
       }
     }
     if (elapsed >= effectiveInterval) {
-      stopTimer();
-      updateCountdownUI("正在跳轉...");
-      lastSecondUpdate = 0;
-      nextExecuteTime = 0;
-      saveScheduleTime(0);
-      performSearch();
+      // worker 不可用時才由此直接觸發（背景分頁會受節流，僅為 fallback）
+      if (!startWorkerTimer(0, onTimerFire)) {
+        stopTimer();
+        onTimerFire();
+      }
       return;
+    }
+    // 到點前就把觸發交給 worker 一次性計時；主執行緒只續跑 UI 倒數
+    if (workerAvailable && !workerHandle) {
+      startWorkerTimer(effectiveInterval - elapsed, onTimerFire);
     }
     timerHandle = setTimeout(timerLoop, 1000);
   }
@@ -646,7 +687,7 @@
       }));
     } catch (e) { }
   }
-  function performSearch() {
+  async function performSearch() {
     if (!isTaskRunning()) return;
     const currentPageType = getBingPageType();
     const LOCK_KEY = 'bing_slot_' + currentPageType;
@@ -655,8 +696,8 @@
       if (held && Number(held) > Date.now() - CONFIG.min_interval * 1000) { startSearchLoop(); return; }
       localStorage.setItem(LOCK_KEY, String(Date.now()));
     } catch (e) { /* 忽略錯誤，單分頁場景直接執行 */ }
-    const raw = getStorageData();
-    const baseConfig = (raw && raw.lastDate === getToday()) ? raw : getConfig();
+    // 統一由 getConfig() 取得狀態（含跨天重置），避免與原始儲存資料混用造成計數不一致
+    const baseConfig = getConfig();
     if (currentPageType === 'pc' && baseConfig.pc_count >= CONFIG.max_pc) { onTaskCompleted(); return; }
     if (currentPageType === 'ph' && baseConfig.ph_count >= CONFIG.max_ph) { onTaskCompleted(); return; }
     let newConfig = { ...baseConfig };
@@ -668,7 +709,8 @@
       onTaskCompleted();
       return;
     }
-    getRandomKeyword().then(keyword => {
+    try {
+      const keyword = await getRandomKeyword();
       let attempts = 0;
       const tryNext = (kw) => {
         if (isFullKeywordUsed(kw) && attempts < 5) {
@@ -680,13 +722,13 @@
         executeSearch(kw);
       };
       tryNext(keyword);
-    }).catch(() => {
+    } catch (e) {
       haltTask(STATUS_PAUSED);
       updateCountdownUI("--");
       updateStatus('關鍵字載入失敗', '#d63031');
       updateStatusBadge(STATUS_PAUSED);
       setBtn("▶ 開始搜尋", "br_btn br_btn_start");
-    });
+    }
   }
   function executeSearch(keyword) {
     try {
@@ -882,46 +924,16 @@
     updateCountdownUI("完成");
     updateStatusBadge(STATUS_RESTING);
   }
-  function trimKeywordHistory() {
-    if (usedKeywordsToday.size > MAX_KEYWORD_HISTORY) {
-      const excess = usedKeywordsToday.size - MAX_KEYWORD_HISTORY;
-      const toRemove = [...usedKeywordsToday].slice(0, excess);
-      toRemove.forEach(k => usedKeywordsToday.delete(k));
-    }
-  }
   function cleanup() {
     stopTimer();
     stopAutoScroll();
     try { localStorage.removeItem('bing_auto_schedule'); } catch (e) { }
-    try { sessionStorage.removeItem(TASK_STATUS_KEY); } catch (e) { }
+    // 不清除 TASK_STATUS_KEY：beforeunload 在一般導航也會觸發，清掉會讓任務
+    // 導航後莫名變回暫停；分頁關閉時 sessionStorage 本身就會消失
   }
+  // 英文模式：以中文詞庫為基底，加上「英文／翻譯」等修飾詞產生英文相關搜尋
   async function getRandomKeyword() {
-    if (bingNewsKeywords.length > 0) {
-      const available = bingNewsKeywords.filter(k => !usedKeywordsToday.has(k));
-      if (available.length > 0) {
-        const keyword = available[Math.floor(Math.random() * available.length)];
-        usedKeywordsToday.add(keyword);
-        if (usedKeywordsToday.size > MAX_RECENT_HISTORY) {
-          const first = usedKeywordsToday.values().next().value;
-          usedKeywordsToday.delete(first);
-        }
-        return keyword;
-      } else {
-        if (usedKeywordsToday.size > 2) {
-          const recent = [...usedKeywordsToday].slice(-2);
-          usedKeywordsToday.clear();
-          usedKeywordsToday.add(recent[0]);
-          usedKeywordsToday.add(recent[1]);
-        } else {
-          usedKeywordsToday.clear();
-        }
-        const keyword = bingNewsKeywords[Math.floor(Math.random() * bingNewsKeywords.length)];
-        usedKeywordsToday.add(keyword);
-        return keyword;
-      }
-    }
-    const { chinese, english } = CONFIG.sourceWeight;
-    trimKeywordHistory();
+    const { chinese } = CONFIG.sourceWeight;
     const roll = Math.random() * 100;
     if (roll < chinese) {
       return getRandomKeywordFromPool();
@@ -999,6 +1011,10 @@
         if (f === p) f = fixPool[(fixPool.indexOf(p) + 1) % fixPool.length];
         return removeDuplicateWords(`${p} ${baseWord} ${f}`);
       }
+      // 修飾詞不足兩個時退回單一前綴，避免 both 權重默默失效
+      if (fixPool.length === 1) {
+        return removeDuplicateWords(`${fixPool[0]} ${baseWord}`);
+      }
     }
     return removeDuplicateWords(baseWord);
   }
@@ -1006,13 +1022,10 @@
     init();
     let lastUrl = window.location.href;
     const handleUrlChange = () => {
-      lastUrl = window.location.href;
-      setTimeout(() => {
-        if (isTaskRunning() && window.location.pathname.includes('/search')) {
-          doAutoScroll();
-          startSearchLoop();
-        }
-      }, 3000);
+      const url = window.location.href;
+      if (url === lastUrl) return;
+      lastUrl = url;
+      schedulePostNavigationWork();
     };
     window.addEventListener('popstate', handleUrlChange);
     const origPushState = history.pushState;
@@ -1027,8 +1040,8 @@
       handleUrlChange();
       return result;
     };
+    // 不掛 pagehide：bfcache 導航也會觸發，會誤清計時排程
     window.addEventListener('beforeunload', cleanup);
     window.addEventListener('freeze', cleanup);
-    window.addEventListener('pagehide', cleanup);
   }
 })();

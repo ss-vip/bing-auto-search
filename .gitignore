@@ -8,6 +8,3 @@ dist
 # 暫存/除錯
 temp
 *.log
-
-# codegraph 索引
-.codegraph
